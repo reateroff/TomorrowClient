@@ -1,6 +1,4 @@
-// Package xray builds Xray-core configuration JSON. Xray runs behind the
-// sing-box front tunnel: it does not see the TUN adapter at all, only a
-// loopback SOCKS listener the front hands proxied traffic to.
+// Package xray builds client TUN and isolated probe configs for Xray-core.
 package xray
 
 import (

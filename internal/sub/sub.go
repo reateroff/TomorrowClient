@@ -8,10 +8,12 @@ package sub
 import (
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -40,6 +42,8 @@ type Meta struct {
 	// Content-Disposition filename. Without it the UI has nothing to show but
 	// the URL host.
 	Title string
+	// SourceJSON is the complete decoded document when the response is JSON.
+	SourceJSON string
 }
 
 // maxTitleLen keeps a provider from pushing an essay into the sidebar.
@@ -53,13 +57,16 @@ const maxTitleLen = 64
 //
 // headers go out with the request: the User-Agent and, when enabled, the
 // device (HWID) headers.
-func Fetch(url, subID string, headers map[string]string) ([]model.Profile, Meta, error) {
+func Fetch(rawURL, subID string, headers map[string]string) ([]model.Profile, Meta, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
-		return nil, Meta{}, fmt.Errorf("bad subscription url: %w", err)
+		return nil, Meta{}, fmt.Errorf("некорректный адрес подписки")
+	}
+	if (req.URL.Scheme != "http" && req.URL.Scheme != "https") || req.URL.Hostname() == "" {
+		return nil, Meta{}, fmt.Errorf("подписка должна быть HTTP(S)-ссылкой")
 	}
 	req.Header.Set("User-Agent", DefaultUserAgent)
 	for k, v := range headers {
@@ -68,9 +75,14 @@ func Fetch(url, subID string, headers map[string]string) ([]model.Profile, Meta,
 		}
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{CheckRedirect: subscriptionRedirect}
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, Meta{}, fmt.Errorf("fetch subscription: %w", err)
+		var requestError *url.Error
+		if errors.As(err, &requestError) {
+			err = requestError.Err
+		}
+		return nil, Meta{}, fmt.Errorf("загрузка подписки: %w", err)
 	}
 	defer resp.Body.Close()
 
@@ -82,19 +94,45 @@ func Fetch(url, subID string, headers map[string]string) ([]model.Profile, Meta,
 	info.Title = parseTitle(resp.Header)
 
 	// Cap the body to a sane size (4 MiB) to avoid runaway responses.
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	const bodyLimit = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
 	if err != nil {
 		return nil, info, fmt.Errorf("read subscription: %w", err)
 	}
 
-	profiles, err := Parse(string(body))
+	if len(body) > bodyLimit {
+		return nil, info, fmt.Errorf("подписка больше 4 МиБ")
+	}
+
+	profiles, source, err := parseWithSource(string(body))
 	if err != nil {
 		return nil, info, fmt.Errorf("no supported servers in subscription: %w", err)
 	}
 	for i := range profiles {
 		profiles[i].SubID = subID
 	}
+	info.SourceJSON = source
 	return profiles, info, nil
+}
+
+func subscriptionRedirect(req *http.Request, via []*http.Request) error {
+	if len(via) >= 10 {
+		return fmt.Errorf("слишком много перенаправлений")
+	}
+	if req.URL.Scheme != "http" && req.URL.Scheme != "https" {
+		return fmt.Errorf("недопустимая схема перенаправления")
+	}
+	original := via[0].URL
+	if original.Scheme != req.URL.Scheme || !strings.EqualFold(original.Host, req.URL.Host) {
+		// Custom device headers are not among net/http's automatically stripped headers.
+		for name := range req.Header {
+			if name != "User-Agent" && name != "Accept" {
+				req.Header.Del(name)
+			}
+		}
+	}
+	req.Header.Del("Referer")
+	return nil
 }
 
 // parseUserinfo reads the "upload=..; download=..; total=..; expire=.." header

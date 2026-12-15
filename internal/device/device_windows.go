@@ -18,15 +18,6 @@ import (
 	"golang.org/x/sys/windows/registry"
 )
 
-// Info is what the client reports about the device.
-type Info struct {
-	HWID      string `json:"hwid"`
-	OS        string `json:"os"`
-	OSVersion string `json:"osVersion"`
-	Model     string `json:"model"`
-	UserAgent string `json:"userAgent"`
-}
-
 // Detect reads the real values from the system. HWID is derived from the
 // Windows MachineGuid rather than sent as is: it stays stable across app
 // reinstalls and reboots, yet does not hand the panel the machine's own

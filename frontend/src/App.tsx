@@ -35,7 +35,7 @@ import { applyTheme } from "./theme";
 
 const emptyStatus: Status = {
   state: "disconnected",
-  core: "sing-box",
+  core: "xray",
   activeProfile: null,
   stats: { upload: 0, download: 0, uploadSpeed: 0, downloadSpeed: 0 },
   connectedAt: 0,
@@ -149,6 +149,8 @@ export default function App() {
   );
 
   const connected = status.state === "connected";
+  const [switchingProfile, setSwitchingProfile] = useState(false);
+  const switching = useRef(false);
 
   const handleImport = useCallback(
     async (raw: string) => {
@@ -220,11 +222,29 @@ export default function App() {
     async (id: string) => {
       await flushSettings();
       const next = { ...settings, activeProfileId: id };
-      setSettings(next);
       await SaveSettings(next as any);
+      setSettings(next);
     },
     [settings,flushSettings]
   );
+
+  const handleQuickProfile = useCallback(async (id: string) => {
+    if (switching.current || id === settings.activeProfileId || status.state === "connecting") return;
+    switching.current = true;
+    setSwitchingProfile(true);
+    try {
+      await handleActivate(id);
+      if (status.state === "connected") {
+        await Disconnect();
+        await Connect(id);
+      }
+    } catch (error) {
+      push("Не удалось сменить профиль", "error", { description: String(error) });
+    } finally {
+      switching.current = false;
+      setSwitchingProfile(false);
+    }
+  }, [handleActivate, settings.activeProfileId, status.state]);
 
   const handleSettings = useCallback((next: AppSettings) => {
     setSettings(next);
@@ -266,6 +286,11 @@ export default function App() {
             <ConnectionView
               status={status}
               activeProfile={activeProfile}
+              profiles={profiles}
+              subscriptions={subscriptions}
+              switchingProfile={switchingProfile}
+              onSelectProfile={handleQuickProfile}
+              onManageProfiles={() => setView("profiles")}
               onConnect={handleConnect}
               onDisconnect={handleDisconnect}
             />
@@ -300,8 +325,9 @@ export default function App() {
           )}
           {view === "routing" && (
             <RoutingView
+              linux={appInfo?.platform === "linux"}
               settings={settings}
-              disabled={connected || status.state === "connecting"}
+              activeSession={connected || status.state === "connecting"}
               onChange={handleSettings}
             />
           )}

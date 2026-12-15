@@ -16,6 +16,7 @@ export const ExportHeapProfile=()=>call<string>('ExportHeapProfile');
 export const TestProfileSpeed=(id:string)=>call<SpeedResult>('TestProfileSpeed',id);
 export const ImportRouting=()=>call<AppSettings|null>('ImportRouting');
 export const ExportRouting=()=>call<string>('ExportRouting');
+export const GetSubscriptionJSON=(id:string)=>call<string>('GetSubscriptionJSON',id);
 export const GetUpdateInfo=()=>call<UpdateInfo>('GetUpdateInfo');
 export const CheckUpdates=()=>call<UpdateInfo>('CheckUpdates');
 export const DownloadUpdate=()=>call<string>('DownloadUpdate');

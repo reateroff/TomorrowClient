@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || linux
 
 // Developer tools. Everything here is reachable only once the user unlocks the
 // hidden developer section (ten taps on the client name in About), so these
@@ -16,28 +16,15 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"syscall"
 	"time"
 
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
-	"golang.org/x/sys/windows"
 
 	"TomorrowClient/internal/cores"
 	"TomorrowClient/internal/model"
 	"TomorrowClient/internal/startup"
 	"TomorrowClient/internal/vpn"
 )
-
-// coreBinaries are the runtime files expected next to the executable. Every
-// core is linked into the app, so wintun.dll is all that is left: sing-box
-// loads it to create the TUN adapter. The second field is the argument that makes a file
-// print its version ("" = not an executable).
-var coreBinaries = []struct {
-	name       string
-	versionArg string
-}{
-	{"wintun.dll", ""},
-}
 
 // BinStatus reports whether a bundled dependency is present next to the app.
 type BinStatus struct {
@@ -82,7 +69,7 @@ func (a *App) diagnostics() Diagnostics {
 		NumCPU:     runtime.NumCPU(),
 		Goroutines: runtime.NumGoroutine(),
 		HeapMB:     float64(ms.Alloc) / (1024 * 1024),
-		Elevated:   windows.GetCurrentProcessToken().IsElevated(),
+		Elevated:   tunnelPrivileges(),
 		PID:        os.Getpid(),
 		ExePath:    exe,
 		BinDir:     binDir,
@@ -93,7 +80,10 @@ func (a *App) diagnostics() Diagnostics {
 	}
 
 	for _, b := range coreBinaries {
-		path := filepath.Join(binDir, b.name)
+		path := b.name
+		if !filepath.IsAbs(path) {
+			path = filepath.Join(binDir, path)
+		}
 		st := BinStatus{Name: b.name}
 		if fi, err := os.Stat(path); err == nil {
 			st.Present = true
@@ -123,23 +113,6 @@ func (a *App) GetSettingsJSON() (string, error) {
 		return "", err
 	}
 	return string(b), nil
-}
-
-// RunNetDiag returns a compact network picture: the interface table plus the
-// IPv4 routing table, which is where TUN problems normally show up.
-func (a *App) RunNetDiag() (string, error) {
-	var sb strings.Builder
-
-	sb.WriteString("=== netsh interface ipv4 show interfaces ===\n")
-	sb.WriteString(runHidden(8*time.Second, "netsh", "interface", "ipv4", "show", "interfaces"))
-	sb.WriteString("\n=== route print -4 ===\n")
-	sb.WriteString(runHidden(8*time.Second, "route", "print", "-4"))
-
-	out := strings.TrimSpace(sb.String())
-	if out == "" {
-		return "", fmt.Errorf("не удалось получить сетевую информацию")
-	}
-	return out, nil
 }
 
 // ResetSettings restores the default configuration. Profiles and subscriptions
@@ -356,7 +329,7 @@ func runHidden(timeout time.Duration, name string, args ...string) string {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, name, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true, CreationFlags: 0x08000000}
+	configureDiagnosticCommand(cmd)
 	out, _ := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out))
 }

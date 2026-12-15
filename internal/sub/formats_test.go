@@ -58,9 +58,14 @@ func TestParseClash(t *testing.T) {
 	if wg.LocalAddress != "172.16.0.2/32,fd01::2/128" || wg.Reserved != "1,2,3" || wg.MTU != 1280 {
 		t.Errorf("wireguard: %+v", wg)
 	}
-	for _, p := range ps {
+	for _, p := range []model.Profile{vless, ws, wg} {
 		if _, err := cores.Resolve(model.CoreAuto, p); err != nil {
-			t.Errorf("%s runs on no core: %v", p.Name, err)
+			t.Errorf("%s cannot run on Xray: %v", p.Name, err)
+		}
+	}
+	for _, p := range []model.Profile{ss, hy2} {
+		if _, err := cores.Resolve(model.CoreAuto, p); err == nil {
+			t.Errorf("%s should report unsupported settings", p.Name)
 		}
 	}
 }

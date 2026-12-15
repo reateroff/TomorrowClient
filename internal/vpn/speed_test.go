@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || linux
 
 package vpn
 
@@ -12,7 +12,7 @@ import (
 	"time"
 )
 
-func TestDownloadSpeedThroughAllCores(t *testing.T) {
+func TestDownloadSpeedThroughXray(t *testing.T) {
 	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/fail" {
 			w.WriteHeader(503)
@@ -25,18 +25,18 @@ func TestDownloadSpeedThroughAllCores(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	server := fmt.Sprintf(`{"log":{"disabled":true},"inbounds":[{"type":"shadowsocks","listen":"127.0.0.1","listen_port":%d,"method":"aes-128-gcm","password":"speed-test"}],"outbounds":[{"type":"direct"}]}`, port)
-	instance, cancel, err := newInstance([]byte(server), nil)
+	const id = "fe012dec-0112-4000-8000-0123456789ab"
+	server := fmt.Sprintf(`{"log":{"loglevel":"none"},"inbounds":[{"protocol":"vless","listen":"127.0.0.1","port":%d,"settings":{"decryption":"none","clients":[{"id":%q}]}}],"outbounds":[{"protocol":"freedom","settings":{"finalRules":[{"action":"allow","ip":["127.0.0.1/32"]}]}}]}`, port, id)
+	instance, err := newXrayInstance([]byte(server))
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer cancel()
 	if err = instance.Start(); err != nil {
 		_ = instance.Close()
 		t.Fatal(err)
 	}
 	defer instance.Close()
-	p := model.Profile{Protocol: model.ProtoShadowsocks, Address: "127.0.0.1", Port: port, Method: "aes-128-gcm", Password: "speed-test"}
+	p := model.Profile{Protocol: model.ProtoVLESS, Address: "127.0.0.1", Port: port, UUID: id}
 	for _, c := range cores.All {
 		t.Run(string(c), func(t *testing.T) {
 			result, err := downloadSpeed(p, c, target.URL, 3*time.Second)

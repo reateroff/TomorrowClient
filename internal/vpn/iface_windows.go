@@ -3,23 +3,21 @@
 package vpn
 
 import (
+	"TomorrowClient/internal/model"
+	"TomorrowClient/internal/xray"
 	"math"
 	"net"
+	"os/exec"
 	"strings"
+	"syscall"
 
 	"golang.org/x/sys/windows"
 	"golang.zx2c4.com/wireguard/windows/tunnel/winipcfg"
-
-	"TomorrowClient/internal/model"
 )
 
 // defaultInterface returns the friendly name of the adapter carrying the IPv4
 // default route, skipping the app's own TUN adapter — the physical network the
 // proxy's own connections must leave through. Empty when there is none.
-//
-// sing-box finds this itself (auto_detect_interface). Xray and mihomo are told
-// explicitly and bind their sockets to it, so that with the tunnel's routes in
-// place their traffic to the server still bypasses the tunnel.
 func defaultInterface() string {
 	rows, err := winipcfg.GetIPForwardTable2(windows.AF_INET)
 	if err != nil {
@@ -51,16 +49,26 @@ func defaultInterface() string {
 	return best
 }
 
-// bindInterface is the adapter a core should bind the connection to p's
-// server to. Loopback servers — a local proxy chained in front — get none:
-// binding a socket to a physical adapter makes loopback unreachable from it.
-func bindInterface(p model.Profile) string {
-	host := strings.Trim(p.Address, "[]")
-	if strings.EqualFold(host, "localhost") {
-		return ""
+func checkTunnelAccess(string) error { return nil }
+
+func bindTunnelSocket(iface *net.Interface, network, host string, conn syscall.RawConn) error {
+	ip := net.ParseIP(host)
+	if ip != nil && ip.To4() == nil || strings.HasSuffix(network, "6") {
+		var bindErr error
+		if err := conn.Control(func(fd uintptr) {
+			bindErr = windows.SetsockoptInt(windows.Handle(fd), windows.IPPROTO_IPV6, ipUnicastIf, iface.Index)
+		}); err != nil {
+			return err
+		}
+		return bindErr
 	}
-	if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
-		return ""
-	}
-	return defaultInterface()
+	return bindToInterface(iface.Index)(network, host, conn)
+}
+
+func systemTunnelOptions(model.AppSettings) (xray.TunnelOptions, error) {
+	return xray.TunnelOptions{Platform: "windows"}, nil
+}
+
+func configureProbeCommand(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
 }

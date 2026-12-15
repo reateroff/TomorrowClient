@@ -14,16 +14,6 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// ProcessInfo is one running executable surfaced to the routing tab: its file
-// name (e.g. "chrome.exe") plus, when we can extract it, the app icon encoded
-// as a PNG data URL so the UI can render the real icon instead of a placeholder.
-type ProcessInfo struct {
-	Name        string `json:"name"`
-	Path        string `json:"path"`
-	Application bool   `json:"application"`
-	Icon        string `json:"icon"` // "data:image/png;base64,..." or "" when unavailable
-}
-
 // Lazy WinAPI handles used for icon extraction.
 var (
 	modShell32 = windows.NewLazySystemDLL("shell32.dll")

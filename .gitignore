@@ -1,8 +1,7 @@
 # Build output
 build/bin
 
-# WinTun driver is fetched via scripts/fetch-wintun.sh, never committed
-# (licensed separately). sing-box itself is linked into the binary.
+# Wintun is fetched via scripts/fetch-wintun.sh and licensed separately.
 *.exe
 wintun.dll
 build/windows/wintun/

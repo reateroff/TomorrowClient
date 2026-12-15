@@ -6,12 +6,10 @@ package cores
 import (
 	"encoding/json"
 	"fmt"
-	"runtime/debug"
 	"strings"
 
 	"TomorrowClient/internal/model"
 
-	todayconst "github.com/tumgovic/todaycore/constant"
 	xraycore "github.com/xtls/xray-core/core"
 )
 
@@ -24,138 +22,33 @@ type Info struct {
 }
 
 // All is every concrete core, in the order the UI lists them.
-var All = []model.Core{model.CoreSingBox, model.CoreTodayCore, model.CoreXray, model.CoreMihomo}
+var All = []model.Core{model.CoreXray}
 
-// List returns the linked cores with the versions actually compiled in.
+// List returns the only linked proxy core and the version compiled into the app.
 func List() []Info {
-	return []Info{
-		{model.CoreSingBox, "sing-box", moduleVersion("github.com/sagernet/sing-box"),
-			"Туннель, DNS и прокси в одном экземпляре. Самый широкий набор протоколов."},
-		{model.CoreTodayCore, "TodayCore", todayconst.TodayCoreVersion,
-			"sing-box с XHTTP, VLESS Encryption и REALITY из Xray. Бета."},
-		{model.CoreXray, "Xray", xraycore.Version(),
-			"Эталонная реализация VLESS, REALITY и XHTTP."},
-		{model.CoreMihomo, "mihomo", moduleVersion("github.com/metacubex/mihomo"),
-			"Ядро Clash Meta: XHTTP, VLESS Encryption, AnyTLS и остальное."},
-	}
+	return []Info{{model.CoreXray, "Xray", xraycore.Version(), "Прокси, DNS и нативный TUN в одном ядре."}}
 }
 
-// Name returns the display name of a core.
 func Name(c model.Core) string {
-	for _, i := range List() {
-		if i.ID == c {
-			return i.Name
-		}
-	}
-	if c == model.CoreAuto {
-		return "Авто"
+	if c == model.CoreXray {
+		return "Xray"
 	}
 	return string(c)
 }
 
-// moduleVersion reads a dependency's version from the build info. Xray is not
-// read this way: it tags releases v26.9.9, which Go cannot use as a module
-// version, so its module carries a commit pseudo-version and the release number
-// comes from the core itself.
-func moduleVersion(path string) string {
-	bi, ok := debug.ReadBuildInfo()
-	if !ok {
-		return ""
-	}
-	for _, m := range bi.Deps {
-		if m.Path == path {
-			if m.Replace != nil && m.Replace.Version != "" {
-				return strings.TrimPrefix(m.Replace.Version, "v")
-			}
-			return strings.TrimPrefix(m.Version, "v")
-		}
-	}
-	return ""
+// Resolve accepts the legacy settings field so existing data still loads.
+func Resolve(_ model.Core, p model.Profile) (model.Core, error) {
+	return model.CoreXray, Supports(model.CoreXray, p)
 }
 
-// Resolve maps the configured core — possibly auto — to the core that runs p.
-// A pinned core is returned as is together with the reason it cannot run p,
-// if any, so the caller can refuse with a message instead of starting a core
-// that will fail on the first packet.
-func Resolve(setting model.Core, p model.Profile) (model.Core, error) {
-	if setting != model.CoreAuto && setting != "" {
-		return setting, Supports(setting, p)
-	}
-	for _, c := range preference(p) {
-		if Supports(c, p) == nil {
-			return c, nil
-		}
-	}
-	return model.CoreSingBox, fmt.Errorf("ни одно ядро не поддерживает этот профиль: %w", Supports(model.CoreSingBox, p))
-}
-
-// preference orders the cores auto tries for a profile.
-//
-// Xray leads for what it is the reference implementation of — REALITY, XHTTP
-// and VLESS Encryption — because servers built on current Xray are exactly the
-// ones a port can fall behind on. Everything else goes to sing-box first: it
-// carries the tunnel in a single instance, without a SOCKS hop to a second core.
-func preference(p model.Profile) []model.Core {
-	if p.Protocol == model.ProtoVLESS && (p.Security == "reality" || network(p) == "xhttp" || hasEncryption(p)) {
-		return []model.Core{model.CoreXray, model.CoreTodayCore, model.CoreMihomo, model.CoreSingBox}
-	}
-	return []model.Core{model.CoreSingBox, model.CoreMihomo, model.CoreXray, model.CoreTodayCore}
-}
-
-// Supports reports why core c cannot run profile p, or nil if it can.
 func Supports(c model.Core, p model.Profile) error {
-	if p.Address == "" || (p.Port == 0 && p.Protocol != model.ProtoWireGuard) {
-		return fmt.Errorf("в профиле нет адреса сервера")
+	if c != model.CoreXray {
+		return fmt.Errorf("ядро %s больше не поддерживается", c)
 	}
-	switch c {
-	case model.CoreSingBox:
-		return singBoxSupports(p, false)
-	case model.CoreTodayCore:
-		return singBoxSupports(p, true)
-	case model.CoreXray:
-		return xraySupports(p)
-	case model.CoreMihomo:
-		return mihomoSupports(p)
+	if p.Address == "" || p.Port < 0 || p.Port > 65535 || p.Port == 0 && p.Protocol != model.ProtoWireGuard {
+		return fmt.Errorf("в профиле нет корректного адреса сервера")
 	}
-	return fmt.Errorf("неизвестное ядро %q", c)
-}
-
-func singBoxSupports(p model.Profile, today bool) error {
-	name := Name(model.CoreSingBox)
-	if today {
-		name = Name(model.CoreTodayCore)
-	}
-	switch p.Protocol {
-	case model.ProtoVLESS, model.ProtoVMess, model.ProtoTrojan, model.ProtoShadowsocks,
-		model.ProtoHysteria, model.ProtoHysteria2, model.ProtoTUIC, model.ProtoWireGuard,
-		model.ProtoAnyTLS, model.ProtoSOCKS, model.ProtoHTTP:
-	default:
-		return unsupported(name, "протокол "+string(p.Protocol))
-	}
-	switch n := network(p); n {
-	case "tcp", "ws", "grpc", "http", "httpupgrade", "quic", "udp":
-	case "xhttp":
-		if !today {
-			return unsupported(name, "транспорт XHTTP")
-		}
-		if extraHas(p, "downloadSettings") {
-			return unsupported(name, "XHTTP downloadSettings")
-		}
-	default:
-		return unsupported(name, "транспорт "+n)
-	}
-	if network(p) == "tcp" && p.HeaderType == "http" {
-		return unsupported(name, "TCP с HTTP-обфускацией")
-	}
-	if hasEncryption(p) && !today {
-		return unsupported(name, "VLESS Encryption")
-	}
-	switch p.Plugin {
-	case "", "obfs-local", "simple-obfs", "v2ray-plugin":
-	default:
-		return unsupported(name, "плагин "+p.Plugin)
-	}
-	return nil
+	return xraySupports(p)
 }
 
 func xraySupports(p model.Profile) error {
@@ -186,34 +79,6 @@ func xraySupports(p model.Profile) error {
 	}
 	if p.Ports != "" {
 		return unsupported(name, "смена портов Hysteria2")
-	}
-	return nil
-}
-
-func mihomoSupports(p model.Profile) error {
-	name := Name(model.CoreMihomo)
-	switch p.Protocol {
-	case model.ProtoVLESS, model.ProtoVMess, model.ProtoTrojan, model.ProtoShadowsocks,
-		model.ProtoHysteria, model.ProtoHysteria2, model.ProtoTUIC, model.ProtoWireGuard,
-		model.ProtoAnyTLS, model.ProtoSOCKS, model.ProtoHTTP:
-	default:
-		return unsupported(name, "протокол "+string(p.Protocol))
-	}
-	switch n := network(p); n {
-	case "tcp", "ws", "grpc", "http", "httpupgrade":
-	case "xhttp":
-		if extraHas(p, "downloadSettings") {
-			return unsupported(name, "XHTTP downloadSettings")
-		}
-	default:
-		if !udpProtocol(p) {
-			return unsupported(name, "транспорт "+n)
-		}
-	}
-	switch p.Plugin {
-	case "", "obfs-local", "simple-obfs", "obfs", "v2ray-plugin":
-	default:
-		return unsupported(name, "плагин "+p.Plugin)
 	}
 	return nil
 }

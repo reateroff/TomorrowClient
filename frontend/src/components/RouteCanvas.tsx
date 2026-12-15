@@ -140,7 +140,7 @@ export const NODE_TYPES: Record<NodeType, TypeMeta> = {
   },
   process_path: {
     label: "Пути приложений",
-    hint: "Полный путь к .exe",
+    hint: "Полный путь к исполняемому файлу",
     icon: <FolderCode size={15} />,
     color: "#93c5fd",
     placeholder: "C:\\Games\\game.exe",
@@ -171,7 +171,7 @@ export const NODE_TYPES: Record<NodeType, TypeMeta> = {
     icon: <Globe size={15} />,
     color: "#5eead4",
     placeholder: "category-ads-all",
-    suggest: ["category-ads-all", "youtube", "google", "telegram", "discord", "openai", "netflix", "steam", "category-ru", "ru"],
+    suggest: ["category-ads-all", "youtube", "google", "telegram", "discord", "openai", "netflix", "steam", "category-ru"],
     validate: (v) => (/^[a-z0-9!@._-]+$/i.test(v.replace(/^geosite:/, "")) ? null : "Имя списка, напр. youtube"),
   },
   geoip: {
@@ -180,7 +180,7 @@ export const NODE_TYPES: Record<NodeType, TypeMeta> = {
     icon: <Earth size={15} />,
     color: "#6ee7b7",
     placeholder: "ru",
-    suggest: ["ru", "us", "de", "nl", "cn", "telegram", "google", "netflix"],
+    suggest: ["ru", "us", "de", "nl", "cn"],
     validate: (v) => (/^[a-z0-9!@._-]+$/i.test(v.replace(/^geoip:/, "")) ? null : "Код страны, напр. ru"),
   },
 };
@@ -342,6 +342,7 @@ function autoLayout(g: RouteGraph, heights: Record<string, number> = {}): RouteG
 // ------------------------------------------------------------------ component
 
 interface Props {
+  linux: boolean;
   settings: AppSettings;
   disabled: boolean;
   onChange: (s: AppSettings) => void;
@@ -352,7 +353,7 @@ type Drag =
   | { kind: "node"; id: string; sx: number; sy: number; ox: number; oy: number; moved: boolean }
   | { kind: "wire"; from: string; x: number; y: number };
 
-export default function RouteCanvas({ settings, disabled, onChange }: Props) {
+export default function RouteCanvas({ settings, disabled, onChange, linux }: Props) {
   // A local copy keeps dragging smooth; it is written back on release.
   const [graph, setGraph] = useState<RouteGraph>(() => normalize(settings.graph));
   const graphRef = useRef(graph);
@@ -428,8 +429,15 @@ export default function RouteCanvas({ settings, disabled, onChange }: Props) {
 
   const addValues = (id: string, values: string[], icons: Record<string, string>) =>
     editNode(id, (n) => {
-      const have = new Set(n.values.map((v) => v.toLowerCase()));
-      const fresh = values.filter((v) => !have.has(v.toLowerCase()));
+      const caseSensitive = linux && (n.type === "process" || n.type === "process_path");
+      const normalize = (value: string) => caseSensitive ? value : value.toLowerCase();
+      const have = new Set(n.values.map(normalize));
+      const fresh = values.filter((v) => {
+        const key = normalize(v);
+        if (have.has(key)) return false;
+        have.add(key);
+        return true;
+      });
       const own = Object.fromEntries(Object.entries(icons).filter(([k]) => fresh.includes(k)));
       return {
         ...n,
@@ -964,6 +972,7 @@ export default function RouteCanvas({ settings, disabled, onChange }: Props) {
 
       {adding && graph.nodes.some((n) => n.id === adding) && (
         <AddValueDialog
+          linux={linux}
           node={graph.nodes.find((n) => n.id === adding)!}
           onClose={() => setAdding(null)}
           onAdd={(values, icons) => {
@@ -979,16 +988,22 @@ export default function RouteCanvas({ settings, disabled, onChange }: Props) {
 // AddValueDialog asks for one or more values for a node. List-like kinds take
 // several at once, separated by commas or new lines.
 function AddValueDialog({
+  linux,
   node,
   onClose,
   onAdd,
 }: {
+  linux: boolean;
   node: RouteNode;
   onClose: () => void;
   onAdd: (values: string[], icons: Record<string, string>) => void;
 }) {
   const meta = NODE_TYPES[node.type] ?? NODE_TYPES.domain;
   const field = FIELD[node.type] ?? FIELD.domain;
+  const linuxProcess = linux && node.type === "process";
+  const linuxPath = linux && node.type === "process_path";
+  const example = linuxProcess ? "firefox, steam" : linuxPath ? "/usr/bin/firefox" : field.example;
+  const placeholder = linuxProcess ? "firefox" : linuxPath ? "/usr/bin/firefox" : meta.placeholder;
   const [draft, setDraft] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
@@ -1007,7 +1022,9 @@ function AddValueDialog({
     const values = parts(draft);
     if (values.length === 0) return;
     for (const v of values) {
-      const problem = meta.validate?.(v) ?? null;
+      let problem = meta.validate?.(v) ?? null;
+      if (linuxProcess) problem = v === "." || v === ".." || v.includes("/") ? "Укажите имя исполняемого файла" : null;
+      if (linuxPath) problem = !v.startsWith("/") || v.replaceAll("/", "") === "" ? "Укажите абсолютный путь" : null;
       if (problem) {
         setErr(values.length > 1 ? `${v}: ${problem}` : problem);
         return;
@@ -1040,7 +1057,7 @@ function AddValueDialog({
         <input
           autoFocus
           value={draft}
-          placeholder={meta.placeholder}
+          placeholder={placeholder}
           spellCheck={false}
           onChange={(e) => (setDraft(e.target.value), setErr(null))}
           onKeyDown={(e) => e.key === "Enter" && submit()}
@@ -1063,7 +1080,7 @@ function AddValueDialog({
         {err ? (
           <p className="mt-2 text-xs text-danger">{err}</p>
         ) : (
-          <p className="mt-2 text-xs text-text-faint">Например: {field.example}</p>
+          <p className="mt-2 text-xs text-text-faint">Например: {example}</p>
         )}
 
         {suggestions.length > 0 && (
@@ -1101,7 +1118,7 @@ function AddValueDialog({
             onPick={(name, icon) => {
               setDraft((d) => {
                 const have = parts(d);
-                return have.some((v) => v.toLowerCase() === name.toLowerCase()) ? d : [...have, name].join(", ");
+                return have.some((v) => linux ? v === name : v.toLowerCase() === name.toLowerCase()) ? d : [...have, name].join(", ");
               });
               if (icon) setIcons((m) => ({ ...m, [name]: icon }));
               setErr(null);

@@ -2,11 +2,11 @@ package main
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"fmt"
+	stdruntime "runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/energye/systray"
@@ -17,7 +17,6 @@ import (
 	"TomorrowClient/internal/device"
 	"TomorrowClient/internal/link"
 	"TomorrowClient/internal/model"
-	"TomorrowClient/internal/singbox"
 	"TomorrowClient/internal/startup"
 	"TomorrowClient/internal/store"
 	"TomorrowClient/internal/sub"
@@ -25,7 +24,7 @@ import (
 )
 
 // Version is the client version shown on the About screen.
-const Version = "1.1.1"
+const Version = "1.2.0"
 
 // App is the Wails-bound application object. Every exported method here is
 // callable from the React frontend.
@@ -33,8 +32,8 @@ type App struct {
 	ctx       context.Context
 	store     *store.Store
 	engine    *vpn.Engine
-	mToggle   *systray.MenuItem // tray "connect/disconnect" item, relabeled on status
-	startedAt time.Time         // process start, reported as uptime in the dev tools
+	mToggle   atomic.Pointer[systray.MenuItem] // tray "connect/disconnect" item, relabeled on status
+	startedAt time.Time                        // process start, reported as uptime in the dev tools
 	tools     toolState
 	storeErr  error // why the on-disk store could not open, if it could not
 
@@ -46,21 +45,20 @@ type App struct {
 
 // AppInfo is the metadata shown on the "About" screen.
 type AppInfo struct {
+	Platform  string `json:"platform"`
 	Version   string `json:"version"`
 	Copyright string `json:"copyright"`
 	BuiltWith string `json:"builtWith"`
-	// License is stated in the UI because the app links sing-box, TodayCore
-	// and mihomo, which are GPL-3.0-or-later: the terms have to reach the
-	// person running it, not just whoever reads the repository.
-	License string `json:"license"`
+	License   string `json:"license"`
 }
 
 // GetAppInfo returns static build/about information for the UI.
 func (a *App) GetAppInfo() AppInfo {
 	return AppInfo{
+		Platform:  stdruntime.GOOS,
 		Version:   Version,
 		Copyright: fmt.Sprintf("© %d TomorrowClient", time.Now().Year()),
-		BuiltWith: "Wails · Go · React · sing-box · TodayCore · Xray · mihomo",
+		BuiltWith: "Wails · Go · React · Xray",
 		License:   "AGPL-3.0-or-later",
 	}
 }
@@ -79,13 +77,7 @@ func NewApp() *App {
 		st = store.NewMemory()
 	}
 	a.store = st
-	// Downloaded rule-sets and the core's other caches live with the data.
-	singbox.CacheDir = st.Dir()
-	token := make([]byte, 32)
-	if _, err := rand.Read(token); err != nil {
-		panic("secure controller token: " + err.Error())
-	}
-	singbox.APISecret = hex.EncodeToString(token)
+	vpn.SetRouteDataDir(st.Dir())
 
 	// The engine pushes status snapshots to the frontend over the
 	// "vpn:status" event, and each core log line over "vpn:log". The status
@@ -257,10 +249,21 @@ func (a *App) GetCoreIssues() map[string]string {
 	return out
 }
 
-// PingLatency is the live figure on the main screen, refreshed on a timer:
-// the latency alone, -1 when the check fails.
+// PingLatency measures reachability of the selected server directly.
+// UDP-based profiles use ICMP because they may not have a TCP listener.
 func (a *App) PingLatency(id string) int {
-	return a.PingProfile(id).LatencyMs
+	p, ok := a.store.Profile(id)
+	if !ok || p.Address == "" {
+		return -1
+	}
+	switch p.Protocol {
+	case model.ProtoHysteria, model.ProtoHysteria2, model.ProtoTUIC, model.ProtoWireGuard:
+		return pingMilliseconds(vpn.PingICMP(p.Address))
+	}
+	if p.Port < 1 || p.Port > 65535 {
+		return -1
+	}
+	return pingMilliseconds(vpn.PingTCP(p.Address, p.Port, 3*time.Second))
 }
 
 // PingProfile checks a profile the way the settings say:
@@ -307,21 +310,35 @@ func (a *App) PingProfile(id string) PingResult {
 		}
 		d, err = vpn.ProbeLatency(p, core, vpn.ProbeOptions{Method: method, URL: s.PingURL, Timeout: timeout})
 	}
+	ms := pingMilliseconds(d, err)
+	return PingResult{LatencyMs: ms, OK: ms >= 0}
+}
+
+func pingMilliseconds(d time.Duration, err error) int {
 	if err != nil {
-		return PingResult{LatencyMs: -1}
+		return -1
 	}
-	ms := int(d.Milliseconds())
-	if ms < 1 {
-		ms = 1
-	}
-	return PingResult{LatencyMs: ms, OK: true}
+	return max(1, int(d.Milliseconds()))
 }
 
 // --- Subscriptions ---
 
 // GetSubscriptions returns all saved subscriptions.
 func (a *App) GetSubscriptions() []model.Subscription {
-	return a.store.Subscriptions()
+	subs := a.store.Subscriptions()
+	for i := range subs {
+		subs[i].SourceJSON = ""
+	}
+	return subs
+}
+
+// GetSubscriptionJSON returns the full provider response for the profile viewer.
+func (a *App) GetSubscriptionJSON(id string) string {
+	if a.store.Settings().DemoMode {
+		return ""
+	}
+	s, _ := a.store.Subscription(id)
+	return s.SourceJSON
 }
 
 // AddSubscription registers a new subscription URL, fetches it, and imports the
@@ -356,10 +373,11 @@ func (a *App) AddSubscription(name, url string) (model.Subscription, error) {
 	}
 	s.Count = len(profiles)
 	s.UpdatedAt = time.Now().UnixMilli()
-	applyUserinfo(&s, info)
+	applySubscriptionMeta(&s, info)
 	if err := a.store.UpsertSubscription(s); err != nil {
 		return model.Subscription{}, err
 	}
+	s.SourceJSON = ""
 	return s, nil
 }
 
@@ -396,15 +414,16 @@ func (a *App) UpdateSubscription(id string) (model.Subscription, error) {
 	}
 	s.Count = len(profiles)
 	s.UpdatedAt = time.Now().UnixMilli()
-	applyUserinfo(&s, info)
+	applySubscriptionMeta(&s, info)
 	if err := a.store.UpsertSubscription(s); err != nil {
 		return model.Subscription{}, err
 	}
+	s.SourceJSON = ""
 	return s, nil
 }
 
-// applyUserinfo copies traffic/expiry metadata from a fetch into a subscription.
-func applyUserinfo(s *model.Subscription, info sub.Meta) {
+func applySubscriptionMeta(s *model.Subscription, info sub.Meta) {
+	s.SourceJSON = info.SourceJSON
 	s.Upload = info.Upload
 	s.Download = info.Download
 	s.Total = info.Total
@@ -477,7 +496,7 @@ func (a *App) GetSettings() model.AppSettings {
 	return a.store.Settings()
 }
 
-// SaveSettings persists settings and applies the Windows autostart task to
+// SaveSettings persists settings and updates the platform autostart entry to
 // match the LaunchAtStartup flag.
 func (a *App) SaveSettings(s model.AppSettings) error {
 	if s.LaunchAtStartup != a.store.Settings().LaunchAtStartup {
@@ -503,8 +522,7 @@ func (a *App) ClearLogs() {
 }
 
 // PreviewConfig renders the config the active profile would run with under the
-// current settings, for the developer tools. For Xray and mihomo that is the
-// core's config followed by the sing-box front's.
+// current settings, for the developer tools.
 func (a *App) PreviewConfig() (string, error) {
 	s := a.store.Settings()
 	if s.ActiveProfileID == "" {
@@ -514,11 +532,7 @@ func (a *App) PreviewConfig() (string, error) {
 	if !ok {
 		return "", fmt.Errorf("профиль не найден")
 	}
-	c, err := cores.Resolve(s.Core, p)
-	if err != nil {
-		return "", err
-	}
-	return vpn.Preview(c, p, s)
+	return vpn.Preview(p, s)
 }
 
 // --- Connection ---

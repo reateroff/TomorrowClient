@@ -23,21 +23,34 @@ import (
 // Entries that cannot be read are skipped; it is an error only when nothing
 // is left.
 func Parse(body string) ([]model.Profile, error) {
+	profiles, _, err := parseWithSource(body)
+	return profiles, err
+}
+
+func parseWithSource(body string) ([]model.Profile, string, error) {
+	trimmed := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(body), "\ufeff"))
+	if !looksLikeLinks(trimmed) {
+		if decoded, ok := decodeBase64(trimmed); ok {
+			trimmed = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(decoded), "\ufeff"))
+		}
+	}
+
 	var out []model.Profile
 	var lastErr error
-	for _, l := range ExtractLinks(body) {
-		p, err := link.Parse(l)
-		if err != nil {
-			lastErr = err
-			continue
+	var source string
+	if trimmed != "" && strings.ContainsRune("{[\"", rune(trimmed[0])) {
+		out = jsonProfiles(trimmed)
+		source = trimmed
+	} else {
+		for _, l := range ExtractLinks(trimmed) {
+			p, err := link.Parse(l)
+			if err != nil {
+				lastErr = err
+				continue
+			}
+			out = append(out, p)
 		}
-		out = append(out, p)
-	}
-	if len(out) == 0 {
-		trimmed := strings.TrimSpace(body)
-		if strings.HasPrefix(trimmed, "{") {
-			out = parseSingBox(trimmed)
-		} else if strings.Contains(body, "proxies:") {
+		if len(out) == 0 && strings.Contains(trimmed, "proxies:") {
 			out = parseClash(trimmed)
 		}
 	}
@@ -51,11 +64,11 @@ func Parse(body string) ([]model.Profile, error) {
 	}
 	if len(out) == 0 {
 		if lastErr != nil {
-			return nil, lastErr
+			return nil, "", lastErr
 		}
-		return nil, fmt.Errorf("no supported servers found")
+		return nil, "", fmt.Errorf("no supported servers found")
 	}
-	return out, nil
+	return out, source, nil
 }
 
 // --- Clash / mihomo YAML ---
@@ -244,24 +257,6 @@ func clashTransport(p *model.Profile, m obj) {
 
 // --- sing-box JSON ---
 
-func parseSingBox(body string) []model.Profile {
-	var doc struct {
-		Outbounds []map[string]any `json:"outbounds"`
-		Endpoints []map[string]any `json:"endpoints"`
-	}
-	if json.Unmarshal([]byte(body), &doc) != nil {
-		return nil
-	}
-	var out []model.Profile
-	for _, m := range append(doc.Outbounds, doc.Endpoints...) {
-		if p, ok := singBoxOutbound(obj(m)); ok {
-			p.Raw = rawJSON(m)
-			out = append(out, p)
-		}
-	}
-	return out
-}
-
 func singBoxOutbound(m obj) (model.Profile, bool) {
 	p := model.Profile{
 		Name:     m.str("tag"),
@@ -400,6 +395,17 @@ func ParseEntry(text string) (model.Profile, error) {
 	var m map[string]any
 	if err := json.Unmarshal([]byte(text), &m); err != nil {
 		return model.Profile{}, fmt.Errorf("некорректный JSON: %w", err)
+	}
+	if obj(m).str("protocol") != "" {
+		entries := xrayOutbound(obj(m), "")
+		if len(entries) != 1 {
+			return model.Profile{}, fmt.Errorf("укажите один исходящий профиль Xray")
+		}
+		p := entries[0]
+		if p.Name == "" {
+			p.Name = p.Address
+		}
+		return p, nil
 	}
 	var (
 		p  model.Profile

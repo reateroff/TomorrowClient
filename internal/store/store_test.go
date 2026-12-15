@@ -149,29 +149,18 @@ func TestMigrateCoreToXray(t *testing.T) {
 		t.Errorf("legacy stack survived: %q", got)
 	}
 
-	// A sing-box picked after the migration is deliberate and must stick.
-	s.settings.Core = model.CoreSingBox
 	if s.migrate() {
-		t.Error("migrate ran a second time")
-	}
-	if got := s.Settings().Core; got != model.CoreSingBox {
-		t.Errorf("migrate overwrote a deliberate choice: core = %q", got)
+		t.Fatal("migration repeated")
 	}
 }
 
-func TestV3CoreMigrationPreservesExplicitChoices(t *testing.T) {
+func TestCoreMigrationNormalizesExplicitLegacyChoices(t *testing.T) {
 	for _, core := range []model.Core{model.CoreAuto, model.CoreSingBox, model.CoreTodayCore, model.CoreXray, model.CoreMihomo} {
 		t.Run(string(core), func(t *testing.T) {
 			s := newTestStore(t)
-			s.settings.SettingsVersion = 2
-			s.settings.Core = core
-			s.settings.Stack = "system"
-			s.migrate()
-			want := core
-			if core == model.CoreAuto {
-				want = model.CoreXray
-			}
-			if s.Settings().Core != want || s.Settings().Stack != "" {
+			s.settings.SettingsVersion = 3
+			s.settings.Core, s.settings.Stack = core, "system"
+			if !s.migrate() || s.Settings().Core != model.CoreXray || s.Settings().Stack != "" {
 				t.Fatalf("unexpected migration: %+v", s.Settings())
 			}
 			if s.migrate() {
@@ -180,6 +169,7 @@ func TestV3CoreMigrationPreservesExplicitChoices(t *testing.T) {
 		})
 	}
 }
+
 func TestStoreRejectsLegacyStackOverrides(t *testing.T) {
 	s := newTestStore(t)
 	for _, core := range []model.Core{model.CoreAuto, model.CoreSingBox, model.CoreTodayCore, model.CoreXray, model.CoreMihomo} {
@@ -189,7 +179,7 @@ func TestStoreRejectsLegacyStackOverrides(t *testing.T) {
 		if err := s.SaveSettings(cfg); err != nil {
 			t.Fatal(err)
 		}
-		if s.Settings().Stack != "" || s.Settings().Core != core {
+		if s.Settings().Stack != "" || s.Settings().Core != model.CoreXray {
 			t.Fatalf("unexpected saved settings: %+v", s.Settings())
 		}
 	}

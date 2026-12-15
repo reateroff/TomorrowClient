@@ -49,6 +49,7 @@ export namespace device {
 export namespace main {
 
 	export class AppInfo {
+	    platform: string;
 	    version: string;
 	    copyright: string;
 	    builtWith: string;
@@ -60,6 +61,7 @@ export namespace main {
 
 	    constructor(source: any = {}) {
 	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.platform = source["platform"];
 	        this.version = source["version"];
 	        this.copyright = source["copyright"];
 	        this.builtWith = source["builtWith"];

@@ -1,8 +1,6 @@
 import Select from "./ClientSelect";
-import type {SelectOption} from "./ClientSelect";
 import SegmentedControl from "./SegmentedControl";
 import ColorPickerModal from "./ColorPickerModal";
-import {tunStackInfo} from "../proto";
 import ModalPortal from "./ModalPortal";
 import { useEffect, useRef, useState } from "react";
 import CustomThemes from "./CustomThemes";
@@ -274,7 +272,7 @@ export default function SettingsView({
         }`}
       >
         {tab === "appearance" && <Appearance settings={settings} set={set} />}
-        {tab === "application" && <Application settings={settings} set={set} />}
+        {tab === "application" && <Application settings={settings} set={set} platform={appInfo?.platform} />}
         {tab === "connection" && (
           <Connection settings={settings} set={set} disabled={disabled} />
         )}
@@ -625,7 +623,7 @@ function CustomAccent({
 
 /* -------------------------------- Application -------------------------------- */
 
-function Application({ settings, set }: { settings: AppSettings; set: SetFn }) {
+function Application({ settings, set, platform }: { settings: AppSettings; set: SetFn; platform?: string }) {
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
       <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-surface p-4"><div><div className="text-sm">Автозагрузка обновлений</div><div className="text-[11px] text-text-faint">GitHub проверяется раз в 6 часов. Установка — вручную.</div></div><Toggle checked={settings.autoUpdate ?? true} onChange={v=>set({autoUpdate:v})}/></div>
@@ -633,8 +631,8 @@ function Application({ settings, set }: { settings: AppSettings; set: SetFn }) {
           pages read as one system. */}
       <div className="overflow-hidden rounded-lg border border-border bg-surface">
         <Row
-          label="Запускать с Windows"
-          hint="Задача в планировщике с правами администратора"
+          label="Запускать при входе в систему"
+          hint={platform === "windows" ? "Задача в планировщике Windows" : "Автозапуск в рабочем окружении Linux"}
         >
           <Toggle
             checked={settings.launchAtStartup}
@@ -704,54 +702,19 @@ function Connection({
   set: SetFn;
   disabled: boolean;
 }) {
-  const cores = useCores();
-  const coreOptions: SelectOption[] = [
-    { id: "auto", label: "Авто", hint: "Своё ядро для каждого сервера" },
-    ...cores.map((c) => ({
-      id: c.id,
-      label: c.name,
-      hint: `${c.version ? "v" + c.version + " · " : ""}${c.description}`,
-    })),
-  ];
-  const fronted = settings.core === "xray" || settings.core === "mihomo";
-
   return (
     <div className="mx-auto flex w-full max-w-xl flex-col gap-4">
       {disabled && (
         <div className="flex items-center gap-2 rounded-lg border border-border bg-surface px-4 py-2.5 text-xs text-text-muted">
           <Lock size={14} className="shrink-0 text-text-faint" />
-          Параметры заблокированы, пока туннель активен
+          Изменения вступят в силу после переподключения
         </div>
       )}
 
-      {/* No overflow-hidden on the cards: the dropdowns are absolutely
-          positioned and would be clipped by it. Nothing inside paints over the
-          rounded corners, so the clip was not buying anything. */}
       <div className="rounded-lg border border-border bg-surface">
-        <Row
-          label="Ядро"
-          hint={
-            settings.core === "auto" || !settings.core
-              ? "Xray для REALITY, XHTTP и VLESS Encryption, иначе sing-box"
-              : fronted
-                ? "Туннель и маршруты — sing-box, прокси — это ядро"
-                : "Туннель, DNS и прокси в одном ядре"
-          }
-        >
-          <Select
-            value={settings.core || "xray"}
-            disabled={disabled}
-            onChange={(v) => set({ core: v as AppSettings["core"] })}
-            options={coreOptions}
-          />
-        </Row>
-      </div>
-
-      <div className="rounded-lg border border-border bg-surface">
-        <Row label="Адаптер" hint="Имя WinTun-адаптера в системе">
+        <Row label="Адаптер" hint="Имя TUN-адаптера в системе">
           <input
             value={settings.tunName}
-            disabled={disabled}
             onChange={(e) => set({ tunName: e.target.value })}
             placeholder="TomorrowTun"
             spellCheck={false}
@@ -759,15 +722,10 @@ function Connection({
           />
         </Row>
 
-        <Row label="Сетевой стек" hint={tunStackInfo(settings.core).hint}>
-          <div className="flex max-w-52 items-center gap-2 text-right text-xs text-text-muted" aria-label="Сетевой стек закреплён за ядром"><Lock size={13} className="shrink-0 text-text-faint"/>{tunStackInfo(settings.core).label}</div>
-        </Row>
-
         <Row label="MTU" hint="0 — значение ядра по умолчанию">
           <input
             type="number"
             value={settings.mtu || 0}
-            disabled={disabled}
             onChange={(e) => set({ mtu: parseInt(e.target.value) || 0 })}
             placeholder="0"
             className={`${cellInput} w-44`}
@@ -776,10 +734,9 @@ function Connection({
       </div>
 
       <div className="rounded-lg border border-border bg-surface">
-        <Row label="DNS основной" hint="Внутри туннеля: IP, tls://, https://, quic://">
+        <Row label="DNS основной" hint="Внутри туннеля: IP, udp://, tcp:// или https://">
           <input
             value={settings.dns}
-            disabled={disabled}
             onChange={(e) => set({ dns: e.target.value })}
             placeholder="1.1.1.1"
             spellCheck={false}
@@ -790,7 +747,6 @@ function Connection({
         <Row label="DNS резервный" hint="Для запросов в обход туннеля">
           <input
             value={settings.dnsFallback}
-            disabled={disabled}
             onChange={(e) => set({ dnsFallback: e.target.value })}
             placeholder="8.8.8.8"
             spellCheck={false}
@@ -1640,7 +1596,7 @@ function About({
   const [taps, setTaps] = useState(0);
   const cores = useCores();
   const left = TAPS_TO_UNLOCK - taps;
-  const repo:Record<string,string>={"sing-box":"https://github.com/SagerNet/sing-box",todaycore:"https://github.com/TumGovic/TodayCore",xray:"https://github.com/XTLS/Xray-core",mihomo:"https://github.com/MetaCubeX/mihomo"};
+  const xray = cores.find((core) => core.id === "xray");
 
   const tap = () => {
     if (devMode) return;
@@ -1700,33 +1656,24 @@ function About({
           )}
         </div>
 
-        <div className="flex flex-col gap-4 border-t border-border p-6">
-          {/* The card is wide now, but a line of prose that wide is hard to
-              read, so the paragraph keeps its own measure. */}
-          <p className="mx-auto max-w-md text-center text-sm leading-relaxed text-text-muted">
-            Минималистичный VPN-клиент для Windows на WinTun. Четыре ядра
-            встроены в приложение и работают в его процессе.
+        <div className="flex flex-col items-center gap-4 border-t border-border p-6">
+          <p className="max-w-md text-center text-sm leading-relaxed text-text-muted">
+            VPN-клиент для Linux и Windows с маршрутизацией трафика по правилам.
           </p>
-          {cores.length > 0 && (
-            <div className="mx-auto grid w-full max-w-md grid-cols-2 gap-1.5">
-              {cores.map((c) => (
-                <button
-                  onClick={()=>BrowserOpenURL(repo[c.id])}
-                  title="Открыть репозиторий GitHub"
-                  key={c.id}
-                  className="no-drag flex items-center justify-between gap-2 rounded-md border border-border bg-bg px-2.5 py-1.5 transition hover:border-accent"
-                >
-                  <span className="text-xs text-text-muted">{c.name}</span>
-                  <span className="truncate font-mono text-[11px] text-text-faint">
-                    {c.version || "—"}
-                  </span>
-                </button>
-              ))}
-            </div>
+          {xray && (
+            <button
+              onClick={() => BrowserOpenURL("https://github.com/XTLS/Xray-core")}
+              title="Открыть репозиторий Xray"
+              className="no-drag flex w-full max-w-56 items-center justify-between gap-2 rounded-md border border-border bg-bg px-3 py-1.5 transition hover:border-accent"
+            >
+              <span className="text-xs text-text-muted">{xray.name}</span>
+              <span className="font-mono text-[11px] text-text-faint">{xray.version || "—"}</span>
+            </button>
           )}
           <div className="flex flex-wrap justify-center gap-1.5">
-            {(appInfo?.builtWith ?? "Wails · Go · React · sing-box")
+            {(appInfo?.builtWith ?? "Wails · Go · React")
               .split("·")
+              .filter((name) => name.trim() !== "Xray")
               .map((t) => (
                 <span
                   key={t}

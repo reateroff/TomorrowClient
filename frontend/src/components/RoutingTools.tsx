@@ -12,6 +12,11 @@ const presets = [
     hint: "Российские сайты и IP — напрямую",
   },
   {
+    id: "proxy-russia",
+    label: "Проксировать только RU",
+    hint: "Российские сайты и IP через VPN, остальное напрямую",
+  },
+  {
     id: "ads",
     label: "Блокировка рекламы",
     hint: "Рекламные домены — блокировать",
@@ -86,9 +91,10 @@ export default function RoutingTools({
         x: 40,
         y: 40 + nodes.length * 160,
       });
-    if (id === "russia") {
-      add("geosite", ["category-ru", "ru"], "direct", "Российские сайты");
-      add("geoip", ["ru"], "direct", "Российские IP");
+    if (id === "russia" || id === "proxy-russia") {
+      const action = id === "russia" ? "direct" : "proxy";
+      add("geosite", ["category-ru"], action, "Российские сайты");
+      add("geoip", ["ru"], action, "Российские IP");
     }
     if (id === "ads") add("geosite", ["category-ads-all"], "block", "Реклама");
     if (id === "media")
@@ -100,7 +106,7 @@ export default function RoutingTools({
       );
     const graph: RouteGraph = {
       nodes,
-      final: id === "media" ? "direct" : "proxy",
+      final: id === "media" || id === "proxy-russia" ? "direct" : "proxy",
       layout: {
         final: { x: 40, y: 40 + nodes.length * 160 },
         proxy: { x: 430, y: 40 },

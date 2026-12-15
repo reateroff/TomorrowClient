@@ -97,10 +97,14 @@ Section
     !insertmacro wails.files
 
     # wails.files installs the executable only. wintun.dll has to ride along:
-    # the sing-box core is linked into the binary but loads this driver at
+    # Xray is linked into the binary but loads this driver at
     # runtime to create the TUN adapter, and Windows looks for it in the
     # application directory alone. Without it an install cannot connect at all.
     File "..\..\bin\wintun.dll"
+    File "..\..\bin\WINTUN-LICENSE.txt"
+    File "..\..\..\LICENSE"
+    File "..\..\..\LICENSE-ADDITIONAL-TERMS.md"
+    File "..\..\..\THIRD-PARTY.md"
 
     # A versioned icon path avoids reusing the shell's old executable-icon cache.
     File /oname=${INFO_PROJECTNAME}-${INFO_PRODUCTVERSION}.ico "..\icon.ico"

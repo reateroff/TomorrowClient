@@ -1,3 +1,4 @@
+import ProfilePicker from "./ProfilePicker";
 import UpdateBanner from "./UpdateBanner";
 import { useEffect, useState } from "react";
 import {
@@ -6,14 +7,13 @@ import {
   Timer,
   Gauge,
 } from "lucide-react";
-import type { Status, Profile } from "../types";
+import type { Status, Profile, Subscription } from "../types";
 import {
   formatBytes,
   formatSpeed,
   formatUptime,
   latencyTone,
 } from "../format";
-import { CORE_LABEL } from "../proto";
 import { PingLatency } from "../../wailsjs/go/main/App";
 
 // How often the live ping refreshes while connected.
@@ -23,16 +23,23 @@ import logoMark from "../assets/logo-mark.png";
 interface Props {
   status: Status;
   activeProfile: Profile | null;
+  profiles: Profile[];
+  subscriptions: Subscription[];
+  switchingProfile: boolean;
+  onSelectProfile: (id: string) => Promise<void>;
+  onManageProfiles: () => void;
   onConnect: () => void;
   onDisconnect: () => void;
 }
 
-// The main screen: the active-server chip sits top-left (opens Configs, uses the
-// themed corner radius), a large filled connect button is centered, and a slim
-// stats row is pinned to the bottom.
 export default function ConnectionView({
   status,
   activeProfile,
+  profiles,
+  subscriptions,
+  switchingProfile,
+  onSelectProfile,
+  onManageProfiles,
   onConnect,
   onDisconnect,
 }: Props) {
@@ -41,7 +48,7 @@ export default function ConnectionView({
 
   const state = status.state;
   const isConnected = state === "connected";
-  const isBusy = state === "connecting";
+  const isBusy = state === "connecting" || switchingProfile;
 
   // Tick every second so the uptime clock stays live — only while connected,
   // since that clock is the only thing reading it and an idle screen has no
@@ -53,17 +60,12 @@ export default function ConnectionView({
     return () => clearInterval(id);
   }, [isConnected]);
 
-  // Live ping: only while connected, reset on drop or when the server changes.
-  // This is the ICMP-only call, a few 32-byte packets, so refreshing it every
-  // few seconds costs nothing measurable. The next run is scheduled after the
-  // previous one returns rather than on a fixed interval, so a server that
-  // makes us wait out the echo timeout cannot pile requests up.
+  // Measure to the current server while connected. Wait for one probe to
+  // finish before scheduling the next.
   const pid = status.activeProfile?.id ?? activeProfile?.id;
   useEffect(() => {
-    if (!isConnected || !pid) {
-      setPing(null);
-      return;
-    }
+    setPing(null);
+    if (!isConnected || !pid) return;
     let alive = true;
     let timer: number | undefined;
 
@@ -109,6 +111,8 @@ export default function ConnectionView({
   return (
     <div className="animate-view flex h-full flex-col p-6">
       <UpdateBanner />
+      <ProfilePicker active={activeProfile} profiles={profiles} subscriptions={subscriptions} disabled={isBusy}
+        onSelect={onSelectProfile} onManage={onManageProfiles} />
 
       {/* Centered connect button + status */}
       <div className="flex flex-1 flex-col items-center justify-center gap-5">
@@ -135,13 +139,6 @@ export default function ConnectionView({
 
         <div className="text-center">
           <div className="text-base font-medium text-text">{label}</div>
-          {/* With several cores, which one carries the tunnel is worth a
-              quiet line — auto picks per server. */}
-          {isConnected && (
-            <div className="mt-0.5 font-mono text-[11px] text-text-faint">
-              {CORE_LABEL[status.core] ?? status.core}
-            </div>
-          )}
           {status.error && state === "error" && (
             <div className="mt-1 max-w-xs text-xs text-danger">
               {status.error}
@@ -157,7 +154,8 @@ export default function ConnectionView({
         <div className="animate-view mx-auto grid w-full max-w-sm grid-cols-4 gap-2">
           <Stat
             icon={<Gauge size={12} className="text-text-faint" />}
-            label="Пинг"
+            label="Пинг сервера"
+            title="Задержка до сервера по TCP или ICMP"
             value={pingLabel(ping)}
             valueCls={pingTone(ping)}
           />
@@ -189,8 +187,6 @@ export default function ConnectionView({
   );
 }
 
-// A dash means the server keeps quiet about ICMP, which plenty of them do while
-// working fine — not an error, so it stays muted rather than red.
 function pingLabel(ms: number | null): string {
   return ms == null || ms < 0 ? "—" : `${ms} мс`;
 }
@@ -211,15 +207,17 @@ function Stat({
   value,
   valueCls,
   sub,
+  title,
 }: {
   icon: React.ReactNode;
   label: string;
   value: string;
   valueCls?: string;
   sub?: string;
+  title?: string;
 }) {
   return (
-    <div className="flex flex-col items-center gap-0.5 text-center">
+    <div title={title} className="flex flex-col items-center gap-0.5 text-center">
       <div className="flex items-center gap-1 text-[9px] tracking-wide text-text-faint uppercase">
         {icon}
         {label}

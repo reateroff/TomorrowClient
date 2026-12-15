@@ -57,25 +57,11 @@ func NewMemory() *Store {
 // installs — an existing settings.json keeps the old value forever — so a value
 // that must actually move needs a migration here.
 func (s *Store) migrate() bool {
-	legacyStack := s.settings.Stack != ""
+	changed := s.settings.Stack != "" || s.settings.Core != model.CoreXray || s.settings.SettingsVersion < model.SettingsVersion
 	s.settings.Stack = ""
-	if s.settings.SettingsVersion >= model.SettingsVersion {
-		return legacyStack
-	}
-
-	// v2: several cores, picked per profile by default. Before v2 sing-box was
-	// the only core, so a stored "sing-box" is the old default, not a choice.
-	if s.settings.SettingsVersion < 2 && (s.settings.Core == model.CoreSingBox || s.settings.Core == "") {
-		s.settings.Core = model.CoreAuto
-	}
-
-	// v3: Xray replaces the previous automatic default. Explicit core choices
-	// are preserved; Auto chosen after this migration remains a valid opt-in.
-	if s.settings.SettingsVersion < 3 && (s.settings.Core == model.CoreAuto || s.settings.Core == "") {
-		s.settings.Core = model.CoreXray
-	}
+	s.settings.Core = model.CoreXray
 	s.settings.SettingsVersion = model.SettingsVersion
-	return true
+	return changed
 }
 
 // Dir returns the directory holding the store's JSON files.
@@ -108,12 +94,21 @@ func writeJSON(path string, v any) error {
 	if err != nil {
 		return err
 	}
-	// Write to a temp file then rename for an atomic replace.
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, b, 0o644); err != nil {
+	// Subscription URLs and configurations are private, including during writes.
+	tmp, err := os.CreateTemp(filepath.Dir(path), "."+filepath.Base(path)+"-*")
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	defer os.Remove(tmp.Name())
+	_, writeErr := tmp.Write(b)
+	closeErr := tmp.Close()
+	if writeErr != nil {
+		return writeErr
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(tmp.Name(), path)
 }
 
 // Settings returns a copy of the current settings.
@@ -128,9 +123,7 @@ func (s *Store) SaveSettings(cfg model.AppSettings) error {
 	// Enforce this in the store too: JSON editing/imports cannot override TUN.
 	cfg.Stack = ""
 	cfg.SettingsVersion = model.SettingsVersion
-	if cfg.Core == "" {
-		cfg.Core = model.CoreXray
-	}
+	cfg.Core = model.CoreXray
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.settings = cfg

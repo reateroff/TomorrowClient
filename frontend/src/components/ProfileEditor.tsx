@@ -7,6 +7,7 @@ import type { Profile, ProfileCores } from "../types";
 import { GetProfileCores, SaveProfile, SaveProfileJSON } from "../../wailsjs/go/main/App";
 import { protoLabel, CORE_LABEL } from "../proto";
 import { push } from "./Toasts";
+import { GetSubscriptionJSON } from "../backend";
 
 // ProfileEditor shows a server as it was imported and lets it be edited in the
 // same form. A server that came from a sing-box or Clash config opens as that
@@ -21,7 +22,21 @@ interface Props {
 }
 
 export default function ProfileEditor({ profile, hideData, onClose, onSaved }: Props) {
-  const isJSON = (profile.raw ?? "").trim().startsWith("{");
+  const subId = profile.subId;
+  const [document, setDocument] = useState<{id: string; text: string; failed?: boolean}>();
+  const source = !hideData && document?.id === subId ? document : undefined;
+  const waiting = !hideData && !!subId && !source;
+  const isJSON = !!source?.text || (profile.raw ?? "").trim().startsWith("{");
+
+  useEffect(() => {
+    if (!subId || hideData) return;
+    let active = true;
+    GetSubscriptionJSON(subId).then(
+      (text) => { if (active) setDocument({id: subId, text}); },
+      () => { if (active) setDocument({id: subId, text: "", failed: true}); },
+    );
+    return () => { active = false; };
+  }, [subId, hideData]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -43,7 +58,7 @@ export default function ProfileEditor({ profile, hideData, onClose, onSaved }: P
           <div className="min-w-0 flex-1">
             <div className="truncate text-sm font-medium text-text">{profile.name}</div>
             <div className="font-mono text-[11px] text-text-faint">
-              {protoLabel(profile)} · {isJSON ? "из JSON-конфига" : "из ссылки"}
+              {source?.text ? "Исходный JSON подписки" : waiting ? "Профиль подписки" : `${protoLabel(profile)} · ${isJSON ? "из JSON-конфига" : "из ссылки"}`}
             </div>
           </div>
           <button onClick={onClose} className="no-drag rounded-md p-1.5 text-text-faint transition hover:bg-surface-2 hover:text-text">
@@ -56,6 +71,16 @@ export default function ProfileEditor({ profile, hideData, onClose, onSaved }: P
             <Lock size={20} className="text-text-faint" />
             Конфигурация скрыта в демо-режиме
           </div>
+        ) : waiting ? (
+          <div role="status" className="px-6 py-10 text-center text-sm text-text-muted">
+            Загрузка конфигурации…
+          </div>
+        ) : source?.failed ? (
+          <div role="alert" className="px-6 py-10 text-center text-sm text-danger">
+            Не удалось открыть конфигурацию подписки
+          </div>
+        ) : source?.text ? (
+          <SubscriptionJSON text={source.text} onClose={onClose} />
         ) : isJSON ? (
           <JSONEditor profile={profile} onClose={onClose} onSaved={onSaved} />
         ) : (
@@ -64,6 +89,23 @@ export default function ProfileEditor({ profile, hideData, onClose, onSaved }: P
       </div>
     </div>
     </ModalPortal>
+  );
+}
+
+function SubscriptionJSON({text, onClose}: {text: string; onClose: () => void}) {
+  return (
+    <>
+      <div className="min-h-0 flex-1 p-4">
+        <textarea
+          aria-label="Исходный JSON подписки"
+          readOnly
+          value={text}
+          spellCheck={false}
+          className="block h-[52vh] w-full resize-none rounded-lg border border-border bg-bg p-3.5 font-mono text-xs leading-relaxed text-text outline-none focus:border-accent/60"
+        />
+      </div>
+      <Footer copyText={text} copyLabel="JSON" onCancel={onClose} />
+    </>
   );
 }
 
@@ -449,9 +491,9 @@ function Footer({
 }: {
   copyText: string;
   copyLabel: string;
-  busy: boolean;
+  busy?: boolean;
   onCancel: () => void;
-  onSave: () => void;
+  onSave?: () => void;
 }) {
   const [copied, setCopied] = useState(false);
   return (
@@ -476,15 +518,17 @@ function Footer({
       )}
       <div className="ml-auto flex gap-2">
         <button onClick={onCancel} className="no-drag rounded-lg border border-border px-4 py-1.5 text-sm text-text-muted transition hover:bg-surface-2">
-          Отмена
+          {onSave ? "Отмена" : "Закрыть"}
         </button>
-        <button
-          onClick={onSave}
-          disabled={busy}
-          className="no-drag rounded-lg bg-accent px-5 py-1.5 text-sm font-medium text-on-accent transition hover:bg-accent-soft disabled:opacity-50"
-        >
-          Сохранить
-        </button>
+        {onSave && (
+          <button
+            onClick={onSave}
+            disabled={busy}
+            className="no-drag rounded-lg bg-accent px-5 py-1.5 text-sm font-medium text-on-accent transition hover:bg-accent-soft disabled:opacity-50"
+          >
+            Сохранить
+          </button>
+        )}
       </div>
     </div>
   );

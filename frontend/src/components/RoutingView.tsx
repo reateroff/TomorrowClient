@@ -1,5 +1,4 @@
 import SegmentedControl from "./SegmentedControl";
-import {tunStackInfo} from "../proto";
 import ModalPortal from "./ModalPortal";
 import RoutingTools from "./RoutingTools";
 import { useEffect, useMemo, useState } from "react";
@@ -27,6 +26,7 @@ import type { main } from "../../wailsjs/go/models";
 type ProcessInfo = main.ProcessInfo & {application?:boolean;path?:string};
 
 interface Props {
+  linux: boolean;
   settings: AppSettings;
   disabled: boolean; // locked while connected
   onChange: (s: AppSettings) => void;
@@ -59,7 +59,7 @@ const ACTIONS: {
 
 // Validate the value against the active rule type so an IP can't land in the
 // domain list and vice-versa.
-function validate(type: RuleType, raw: string): string | null {
+function validate(type: RuleType, raw: string, linux: boolean): string | null {
   const v = raw.trim();
   if (!v) return "Введите значение";
   const looksIP = /^[0-9a-fA-F:.]+(\/\d{1,3})?$/.test(v) && /[.:]/.test(v);
@@ -74,6 +74,7 @@ function validate(type: RuleType, raw: string): string | null {
         return "Введите домен, напр. example.com";
       return null;
     case "process":
+      if (linux) return v === "." || v === ".." || v.includes("/") ? "Укажите имя исполняемого файла" : null;
       if (!/\.exe$/i.test(v)) return "Имя процесса должно оканчиваться на .exe";
       return null;
   }
@@ -86,12 +87,12 @@ function validate(type: RuleType, raw: string): string | null {
 // graph where the user wires matchers to actions and decides priority and the
 // catch-all. The core follows whichever mode is selected; the other mode's
 // setup is kept, not applied.
-export default function RoutingView({ settings, disabled, onChange }: Props) {
+export default function RoutingView({ settings, activeSession, onChange, linux }: Omit<Props, "disabled"> & { activeSession: boolean }) {
   const pro = settings.routingMode === "pro";
   const [tun, setTun] = useState(false);
 
   const setMode = (mode: "simple" | "pro") => {
-    if (disabled || mode === (settings.routingMode || "simple")) return;
+    if (mode === (settings.routingMode || "simple")) return;
     let next: AppSettings = { ...settings, routingMode: mode };
     // The first switch to Pro starts from the simple rules, so nothing is lost.
     if (mode === "pro" && (settings.graph?.nodes ?? []).length === 0 && (settings.rules ?? []).length > 0) {
@@ -113,7 +114,7 @@ export default function RoutingView({ settings, disabled, onChange }: Props) {
           <div className="min-w-0 flex-1">
             <h1 className="text-base font-medium text-text">Маршрутизация</h1>
             <p className="font-mono text-xs text-text-faint">
-              {pro ? "граф правил · локальный трафик всегда напрямую" : "локальный трафик всегда идёт напрямую"}
+              {activeSession ? "Изменения вступят в силу после переподключения" : "Локальный трафик идёт напрямую"}
             </p>
           </div>
           <button
@@ -125,19 +126,19 @@ export default function RoutingView({ settings, disabled, onChange }: Props) {
           >
             <SlidersHorizontal size={14} /> TUN
           </button>
-          <SegmentedControl label="Режим маршрутизации" value={settings.routingMode||"simple"} options={modes} disabled={disabled} onChange={v=>setMode(v as "simple"|"pro")}/>
+          <SegmentedControl label="Режим маршрутизации" value={settings.routingMode||"simple"} options={modes} onChange={v=>setMode(v as "simple"|"pro")}/>
 
         </div>
       </div>
 
-      <div className="px-6 pb-4"><RoutingTools settings={settings} disabled={disabled} onChange={onChange}/></div>
+      <div className="px-6 pb-4"><RoutingTools settings={settings} disabled={false} onChange={onChange}/></div>
       <div className="relative flex min-h-0 flex-1">
         {pro ? (
-          <RouteCanvas settings={settings} disabled={disabled} onChange={onChange} />
+          <RouteCanvas linux={linux} settings={settings} disabled={false} onChange={onChange} />
         ) : (
-          <SimpleRouting settings={settings} disabled={disabled} onChange={onChange} />
+          <SimpleRouting linux={linux} settings={settings} disabled={false} onChange={onChange} />
         )}
-        {tun && <TunPanel settings={settings} disabled={disabled} onChange={onChange} onClose={() => setTun(false)} />}
+        {tun && <TunPanel settings={settings} disabled={false} onChange={onChange} onClose={() => setTun(false)} />}
       </div>
     </div>
   );
@@ -150,7 +151,7 @@ function TunPanel({
   disabled,
   onChange,
   onClose,
-}: Props & { onClose: () => void }) {
+}: Omit<Props, "linux"> & { onClose: () => void }) {
   const set = (patch: Partial<AppSettings>) => onChange({ ...s, ...patch });
   const input =
     "w-full rounded-lg border border-border bg-bg px-3 py-2 font-mono text-xs text-text outline-none transition placeholder:text-text-faint focus:border-accent/60 disabled:opacity-60";
@@ -170,9 +171,6 @@ function TunPanel({
         <TunToggle label="Строгий маршрут" hint="Не выпускать трафик и DNS в обход туннеля" on={s.strictRoute} disabled={disabled} onChange={(v) => set({ strictRoute: v })} />
         <TunToggle label="Сниффинг" hint="Узнавать домен из TLS, HTTP и QUIC. Нужен доменным правилам и протоколам" on={s.sniff} disabled={disabled} onChange={(v) => set({ sniff: v })} />
 
-        <TunField label="Сетевой стек">
-          <div className="rounded-lg border border-border bg-bg px-3 py-2 text-xs text-text-muted" aria-label="Сетевой стек закреплён за ядром">{tunStackInfo(s.core).label}<p className="mt-1 text-[10px] leading-relaxed text-text-faint">{tunStackInfo(s.core).hint}</p></div>
-        </TunField>
         <TunField label="Имя адаптера">
           <input className={input} value={s.tunName} disabled={disabled} placeholder="TomorrowTun" spellCheck={false} onChange={(e) => set({ tunName: e.target.value })} />
         </TunField>
@@ -233,7 +231,7 @@ function TunField({ label, hint, children }: { label: string; hint?: string; chi
   );
 }
 
-function SimpleRouting({ settings, disabled, onChange }: Props) {
+function SimpleRouting({ settings, disabled, onChange, linux }: Props) {
   const rules = settings.rules ?? [];
   const [type, setType] = useState<RuleType>("domain");
   const [action, setAction] = useState<RuleAction>("proxy");
@@ -247,13 +245,14 @@ function SimpleRouting({ settings, disabled, onChange }: Props) {
     const val = v.trim();
     if (!val) return;
     // Avoid exact duplicates within the same type.
-    if (rules.some((r) => r.type === t && r.value.toLowerCase() === val.toLowerCase()))
+    const caseSensitive = linux && t === "process";
+    if (rules.some((r) => r.type === t && (caseSensitive ? r.value === val : r.value.toLowerCase() === val.toLowerCase())))
       return;
     commitRules([...rules, { type: t, value: val, action: a, icon }]);
   };
 
   const add = () => {
-    const problem = validate(type, value);
+    const problem = validate(type, value, linux);
     if (problem) {
       setErr(problem);
       return;
@@ -324,7 +323,7 @@ function SimpleRouting({ settings, disabled, onChange }: Props) {
               setErr(null);
             }}
             onKeyDown={(e) => e.key === "Enter" && add()}
-            placeholder={typeMeta.ph}
+            placeholder={linux && type === "process" ? "firefox" : typeMeta.ph}
             className={`min-w-0 flex-1 rounded-lg border bg-bg px-3 py-2.5 font-mono text-sm text-text outline-none transition placeholder:text-text-faint focus:border-accent/60 disabled:opacity-60 ${
               err ? "border-danger/50" : "border-border"
             }`}

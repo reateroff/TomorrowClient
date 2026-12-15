@@ -136,9 +136,7 @@ type Profile struct {
 	SubID string `json:"subId,omitempty"`
 }
 
-// Subscription is a remote URL that returns a list of share links (usually
-// base64-encoded, one link per line). Importing it creates one profile per
-// link; updating re-fetches and replaces those profiles.
+// Subscription is a remote URL with profiles that are replaced on refresh.
 type Subscription struct {
 	ID   string `json:"id"`
 	Name string `json:"name"`
@@ -147,6 +145,8 @@ type Subscription struct {
 	UpdatedAt int64 `json:"updatedAt"`
 	// Count is how many profiles the last fetch produced.
 	Count int `json:"count"`
+	// SourceJSON is stored once per subscription and loaded by the profile viewer.
+	SourceJSON string `json:"sourceJSON,omitempty"`
 
 	// Traffic and expiry parsed from the provider's Subscription-Userinfo
 	// header. All zero means the provider reported nothing — the UI then shows
@@ -245,7 +245,7 @@ type RouteGraph struct {
 // SettingsVersion is bumped whenever a stored setting needs a one-time rewrite
 // on load. See Store.migrate: recording the version is what keeps a migration
 // from running twice and overwriting a later deliberate choice.
-const SettingsVersion = 3
+const SettingsVersion = 4
 
 // AppSettings is the persisted user configuration.
 type CustomTheme struct {

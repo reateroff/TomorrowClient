@@ -18,13 +18,12 @@
 package main
 
 import (
-	"context"
+	"TomorrowClient/internal/vpn"
 	"embed"
 
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -32,10 +31,12 @@ import (
 var assets embed.FS
 
 func main() {
-	setWindowsAppIdentity()
+	if vpn.RunProbeWorker() {
+		return
+	}
 	app := NewApp()
 
-	err := wails.Run(&options.App{
+	window := &options.App{
 		Title:     "TomorrowClient",
 		Width:     1120,
 		Height:    760,
@@ -49,11 +50,6 @@ func main() {
 		BackgroundColour: &options.RGBA{R: 10, G: 10, B: 12, A: 1},
 		OnStartup:        app.startup,
 		OnShutdown:       app.shutdown,
-		OnDomReady: func(_ context.Context) {
-			if err := syncWindowsWindowIcon(); err != nil {
-				println("Window icon:", err.Error())
-			}
-		},
 		// A second launch (e.g. from a desktop shortcut while hidden in the
 		// tray) just re-shows the running window instead of starting a copy.
 		SingleInstanceLock: &options.SingleInstanceLock{
@@ -65,20 +61,13 @@ func main() {
 		// Keep the browser's right-click context menu off in production so the
 		// window behaves like a native app.
 		EnableDefaultContextMenu: false,
-		Windows: &windows.Options{
-			WebviewIsTransparent: false,
-			WindowIsTranslucent:  false,
-			// Lock the webview down: no browser zoom controls or pinch-zoom.
-			IsZoomControlEnabled: false,
-			ZoomFactor:           1.0,
-			DisablePinchZoom:     true,
-		},
 		Bind: []interface{}{
 			app,
 		},
-	})
+	}
+	configurePlatformWindow(window)
 
-	if err != nil {
+	if err := wails.Run(window); err != nil {
 		println("Error:", err.Error())
 	}
 }

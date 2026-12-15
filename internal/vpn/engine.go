@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || linux
 
 // Package vpn is the connection engine. It owns the running cores, tracks the
 // connection state, and pushes live status snapshots to the UI.
@@ -113,7 +113,11 @@ func (e *Engine) Connect(p model.Profile, s model.AppSettings) error {
 	e.setState(model.StateConnecting, "")
 	e.logs.append("INFO ядро: " + cores.Name(core))
 
-	run, err := startCore(core, p, s, e.logs)
+	if err := checkTunnelAccess(s.TunInterfaceName()); err != nil {
+		e.setState(model.StateError, err.Error())
+		return err
+	}
+	run, err := startCore(p, s, e.logs)
 	if err != nil {
 		e.teardownLocked()
 		e.setState(model.StateError, err.Error())

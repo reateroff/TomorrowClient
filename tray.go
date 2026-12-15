@@ -1,7 +1,6 @@
 package main
 
 import (
-	_ "embed"
 	stdruntime "runtime"
 
 	"github.com/energye/systray"
@@ -9,9 +8,6 @@ import (
 
 	"TomorrowClient/internal/model"
 )
-
-//go:embed build/windows/icon.ico
-var trayIcon []byte
 
 // setupTray starts the system-tray icon on its own OS-locked goroutine.
 // systray.Run creates the tray window AND pumps its Windows message loop —
@@ -38,12 +34,13 @@ func (a *App) onTrayReady() {
 	systray.SetOnRClick(func(menu systray.IMenu) { _ = menu.ShowMenu() })
 
 	mOpen := systray.AddMenuItem("Открыть окно", "")
-	a.mToggle = systray.AddMenuItem("Подключить", "")
+	mToggle := systray.AddMenuItem("Подключить", "")
+	a.mToggle.Store(mToggle)
 	systray.AddSeparator()
 	mQuit := systray.AddMenuItem("Выход", "")
 
 	mOpen.Click(func() { a.showWindow() })
-	a.mToggle.Click(func() { a.toggleFromTray() })
+	mToggle.Click(func() { a.toggleFromTray() })
 	mQuit.Click(func() { runtime.Quit(a.ctx) })
 
 	// Reflect the current connection state on the toggle item immediately.
@@ -69,14 +66,15 @@ func (a *App) toggleFromTray() {
 
 // updateTrayStatus relabels the toggle menu item to match the connection state.
 func (a *App) updateTrayStatus(s model.Status) {
-	if a.mToggle == nil {
+	mToggle := a.mToggle.Load()
+	if mToggle == nil {
 		return
 	}
 	if s.State == model.StateConnected {
-		a.mToggle.SetTitle("Отключить")
+		mToggle.SetTitle("Отключить")
 		systray.SetTooltip("TomorrowClient — подключено")
 	} else {
-		a.mToggle.SetTitle("Подключить")
+		mToggle.SetTitle("Подключить")
 		systray.SetTooltip("TomorrowClient — отключено")
 	}
 }

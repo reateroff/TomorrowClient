@@ -84,6 +84,7 @@ export interface Subscription {
 }
 
 export interface AppInfo {
+  platform: string;
   version: string;
   copyright: string;
   builtWith: string;

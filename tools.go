@@ -1,4 +1,4 @@
-//go:build windows
+//go:build windows || linux
 
 package main
 
@@ -15,12 +15,10 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
 	"runtime/pprof"
-	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -28,7 +26,6 @@ import (
 
 	"TomorrowClient/internal/cores"
 	"TomorrowClient/internal/model"
-	"TomorrowClient/internal/singbox"
 	"TomorrowClient/internal/vpn"
 	wruntime "github.com/wailsapp/wails/v2/pkg/runtime"
 )
@@ -39,9 +36,6 @@ type toolState struct {
 	mu                                  sync.Mutex
 	update                              UpdateInfo
 	checking, downloading, speedRunning bool
-	epoch                               int64
-	seen                                map[string][2]int64
-	apps                                map[string]*ApplicationTraffic
 }
 
 type RuntimeStats struct {
@@ -134,99 +128,15 @@ type ConnectionSnapshot struct {
 	Memory        int64                `json:"memory"`
 }
 
-func controllerRequest(ctx context.Context, method, path string) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, "http://"+singbox.ClashAPIAddr+path, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+singbox.APISecret)
-	return (&http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{Proxy: nil, DisableKeepAlives: true}}).Do(req)
-}
 func (a *App) GetConnections() (ConnectionSnapshot, error) {
-	out := ConnectionSnapshot{Connections: []LiveConnection{}, Applications: []ApplicationTraffic{}}
-	st := a.engine.Status()
-	if st.State != model.StateConnected {
-		return out, nil
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	resp, err := controllerRequest(ctx, "GET", "/connections")
-	if err != nil {
-		return out, err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return out, fmt.Errorf("controller HTTP %d", resp.StatusCode)
-	}
-	if err = json.NewDecoder(io.LimitReader(resp.Body, 8<<20)).Decode(&out); err != nil {
-		return out, err
-	}
-	a.tools.mu.Lock()
-	defer a.tools.mu.Unlock()
-	if a.tools.epoch != st.ConnectedAt {
-		a.tools.epoch = st.ConnectedAt
-		a.tools.seen = map[string][2]int64{}
-		a.tools.apps = map[string]*ApplicationTraffic{}
-	}
-	for _, p := range a.tools.apps {
-		p.Connections = 0
-	}
-	live := map[string]bool{}
-	for _, c := range out.Connections {
-		live[c.ID] = true
-		name := c.Metadata.Process
-		if name == "" {
-			name = filepath.Base(c.Metadata.ProcessPath)
-		}
-		if name == "" || name == "." {
-			name = "Не определено"
-		}
-		if _, ok := a.tools.apps[name]; !ok {
-			a.tools.apps[name] = &ApplicationTraffic{Process: name}
-		}
-		p := a.tools.apps[name]
-		last := a.tools.seen[c.ID]
-		if c.Upload > last[0] {
-			p.Upload += c.Upload - last[0]
-		}
-		if c.Download > last[1] {
-			p.Download += c.Download - last[1]
-		}
-		p.Connections++
-		a.tools.seen[c.ID] = [2]int64{c.Upload, c.Download}
-	}
-	for id := range a.tools.seen {
-		if !live[id] {
-			delete(a.tools.seen, id)
-		}
-	}
-	for _, p := range a.tools.apps {
-		out.Applications = append(out.Applications, *p)
-	}
-	sort.Slice(out.Applications, func(i, j int) bool {
-		return out.Applications[i].Download+out.Applications[i].Upload > out.Applications[j].Download+out.Applications[j].Upload
-	})
-	if out.Connections == nil {
-		out.Connections = []LiveConnection{}
-	}
-	return out, nil
+	stats := a.engine.Status().Stats
+	return ConnectionSnapshot{Connections: []LiveConnection{}, Applications: []ApplicationTraffic{}, UploadTotal: int64(stats.Upload), DownloadTotal: int64(stats.Download)}, nil
 }
-func (a *App) CloseConnection(id string) error {
-	if id == "" {
-		return fmt.Errorf("connection ID is required")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	resp, err := controllerRequest(ctx, "DELETE", "/connections/"+url.PathEscape(id))
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 300 {
-		return fmt.Errorf("controller HTTP %d", resp.StatusCode)
-	}
-	return nil
+
+func (a *App) CloseConnection(_ string) error {
+	return fmt.Errorf("Xray TUN не поддерживает закрытие отдельных соединений из клиента")
 }
+
 func (a *App) TestProfileSpeed(id string) (vpn.SpeedResult, error) {
 	a.tools.mu.Lock()
 	if a.tools.speedRunning {
@@ -428,12 +338,12 @@ func validateRouteValue(kind, value string) error {
 			return fmt.Errorf("сеть должна быть tcp/udp/icmp")
 		}
 	case "process":
-		if !strings.HasSuffix(strings.ToLower(v), ".exe") || strings.ContainsAny(v, "/\\") {
-			return fmt.Errorf("ожидается имя процесса .exe")
+		if !validProcessName(v) {
+			return fmt.Errorf("ожидается имя исполняемого файла")
 		}
 	case "process_path":
-		if !filepath.IsAbs(v) || !strings.HasSuffix(strings.ToLower(v), ".exe") {
-			return fmt.Errorf("ожидается абсолютный путь .exe")
+		if !validProcessPath(v) {
+			return fmt.Errorf("ожидается абсолютный путь к исполняемому файлу")
 		}
 	case "geosite", "geoip":
 		v = strings.TrimPrefix(v, kind+":")
@@ -541,19 +451,16 @@ func (a *App) CheckUpdates() (UpdateInfo, error) {
 	best := 0
 	for _, asset := range release.Assets {
 		name := strings.ToLower(asset.Name)
-		score := 0
-		if (strings.HasSuffix(name, ".exe") || strings.HasSuffix(name, ".zip")) && !strings.Contains(name, "arm64") && !strings.Contains(name, "linux") && !strings.Contains(name, "darwin") && (strings.Contains(name, "windows") || strings.Contains(name, "amd64") || strings.HasSuffix(name, ".exe")) {
-			score = 1
-			if strings.Contains(name, "installer") {
-				score = 2
-			}
-		}
+		score := updateAssetScore(name)
 		if score > best {
 			best = score
 			u.AssetName = asset.Name
 			u.AssetURL = asset.URL
 			u.Digest = asset.Digest
 		}
+	}
+	if runtime.GOOS == "linux" && best == 0 {
+		u.Available = false
 	}
 	a.tools.mu.Lock()
 	old := a.tools.update
@@ -594,7 +501,7 @@ func (a *App) DownloadUpdate() (string, error) {
 	}
 	if !u.Available || !githubAssetURL(u.AssetURL) || u.AssetName != filepath.Base(u.AssetName) {
 		a.tools.mu.Unlock()
-		return "", fmt.Errorf("подходящий Windows asset не найден")
+		return "", fmt.Errorf("подходящая сборка для этой платформы не найдена")
 	}
 	a.tools.downloading = true
 	a.tools.update.Downloading = true
@@ -707,7 +614,7 @@ func (a *App) ShowUpdateFolder() error {
 	if u.DownloadPath == "" {
 		return fmt.Errorf("обновление ещё не скачано")
 	}
-	return exec.Command("explorer.exe", "/select,", u.DownloadPath).Start()
+	return showDownloadFolder(u.DownloadPath)
 }
 func (a *App) updateLoop(ctx context.Context) {
 	check := func() {
